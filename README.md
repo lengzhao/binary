@@ -222,3 +222,53 @@ This applies to:
 - Arrays without tags are serialized as `len(array) + elements` where len is a `uint32`
 - If a struct implements BinaryMarshaler/BinaryUnmarshaler, those methods are used instead of the default reflection-based approach
 - Direct value encoding is now supported for all supported types
+## Strict, resource-bounded codec
+
+Use `NewCodec` for untrusted input or deterministic business values:
+
+```go
+codec := binary.NewCodec(nil)
+data, err := codec.Marshal(int64(42))
+if err != nil { return err }
+var value int64
+err = binary.NewCodec(nil).Unmarshal(data, &value)
+```
+
+`Codec.Marshal` and `Codec.Unmarshal` preserve this library's default payload
+format. They prevalidate types, values, canonical encoding and resource budgets
+before calling the existing encoder or decoder. Decoding into the destination
+is atomic: an invalid input leaves it unchanged.
+
+The strict profile supports fixed-width integers, bool, valid UTF-8 strings,
+arrays, slices and structs with exported, non-embedded fields. Named types are
+normalized to their underlying layout. It rejects platform-width integers,
+floats, pointers, maps, interfaces, recursive types, binary tags, and custom
+`BinaryMarshaler`/`BinaryUnmarshaler` hooks, including nested or pointer hooks.
+Nil and empty slices have the same encoding and decode to empty slices.
+
+Malformed inputs are rejected, including truncated lengths/content, noncanonical
+bool bytes, mismatched byte-array lengths and trailing bytes. Length, node and
+allocation budgets are checked before decoding can allocate values. Zero-element
+containers do not allocate or traverse nonexistent elements.
+
+Default limits are 64 KiB of encoded data, depth 32, 65,536 value nodes,
+4,096 type nodes, 256 fields per struct, 16 KiB of type-description accounting,
+and 1 MiB of logical allocation accounting. Limits are cumulative on a Codec;
+use a fresh Codec for a separate operation, or deliberately share one budget
+across an argument list. Logical allocation accounting is platform-independent;
+it is not a process RSS limit. Codec instances are not safe for concurrent use.
+
+An optional `func(uint64)` charge callback runs before bounded work and
+allocations and may panic to abort when its budget is exhausted. Errors can be
+classified with `errors.Is` and `ErrUnsupportedType`, `ErrInvalidEncoding`, or
+`ErrLimitExceeded`. `Schema`, `CheckSchema`, `Validate` and `EqualSchema` support
+bounded layout validation without inventing a second payload format. The
+existing package-level `Marshal`, `Unmarshal` and `UnmarshalPartial` keep their
+original behavior.
+
+## Offline source bundle
+
+`SourceFiles()` returns independent maps of relative filenames for the production
+codec, `go.mod`, and `LICENSE`. A consumer can materialize the exact dependency
+sources into an isolated offline build. The bundle contains no application path,
+VM integration, tests, or dependency-local working-copy files.
